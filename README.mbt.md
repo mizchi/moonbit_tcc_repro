@@ -1,12 +1,25 @@
-# TCC SIGBUS on ARM64 macOS - Reproduction
+# TCC is fundamentally broken on ARM64 macOS
 
 ## Issue
 
 `moon test --target native` crashes with SIGBUS when running CRuntime tests on ARM64 macOS.
 
-The issue is specific to:
-1. **CRuntime** code (threaded code execution with function pointers)
-2. **stdout redirection** (when stdout is not a terminal)
+**Root Cause**: TCC (Tiny C Compiler) used by MoonBit is fundamentally broken on ARM64 macOS. It cannot even correctly return exit codes from the simplest programs.
+
+## Evidence: TCC Cannot Return Exit Codes
+
+```bash
+# Simplest possible C program
+echo "int main() { return 123; }" > test.c
+
+# clang: works correctly
+clang test.c -o exit_clang && ./exit_clang; echo $?  # → 123
+
+# tcc: broken - returns 0 instead of 123
+~/.moon/bin/internal/tcc test.c -o exit_tcc && ./exit_tcc; echo $?  # → 0
+```
+
+This is not a CRuntime-specific issue or stdout-related issue. TCC's ARM64 code generation is broken at a fundamental level.
 
 ## Exact Conditions
 
@@ -47,14 +60,18 @@ echo $?  # 0
 
 ## Analysis
 
-- The SIGBUS occurs in TCC-compiled code, not during compilation
-- Same code compiled with clang works correctly
-- The issue is specific to CRuntime's C code patterns (src/cruntime/op.c)
-- The issue only manifests when stdout is not a TTY
+TCC's ARM64 code generation is broken at multiple levels:
 
-This points to a TCC ARM64 code generation bug related to:
-- Threaded code execution (function pointer dispatch)
-- Interaction with non-TTY file descriptors
+1. **Cannot return exit codes**: `return 123;` in main returns 0 instead of 123
+2. **SIGBUS on CRuntime + stdout redirect**: The original symptom that led to this investigation
+3. **Printf produces no output**: Standard library I/O doesn't work
+
+This is NOT specific to:
+- CRuntime's threaded code
+- `#include <stdio.h>`
+- stdout/TTY interaction
+
+The root cause is fundamental TCC ARM64 code generation bugs.
 
 ## Workaround
 
