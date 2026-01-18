@@ -1,0 +1,9 @@
+{
+  "is-main": true,
+  "import": [
+    {
+      "path": "testuser/tcc_repro",
+      "alias": "lib"
+    }
+  ]
+}
