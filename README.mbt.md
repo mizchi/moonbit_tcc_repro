@@ -2,68 +2,64 @@
 
 ## Issue
 
-`moon test --target native` crashes with SIGBUS when running tests that involve large generated C files (17MB+) compiled with TCC on ARM64 macOS.
+`moon test --target native` crashes with SIGBUS when running CRuntime tests on ARM64 macOS.
 
-The same tests pass when compiled with clang.
+The issue is specific to:
+1. **CRuntime** code (threaded code execution with function pointers)
+2. **stdout redirection** (when stdout is not a terminal)
+
+## Exact Conditions
+
+| Test Type | stdout → terminal | stdout → file/devnull |
+|-----------|-------------------|----------------------|
+| MoonBit runtime tests | ✅ Pass | ✅ Pass |
+| CRuntime tests | ✅ Pass | ❌ SIGBUS |
 
 ## Environment
 
 - macOS ARM64 (Apple Silicon)
 - MoonBit toolchain using internal TCC
-- Large MoonBit projects (e.g., wasm5 with ~17MB generated C code)
 
 ## Reproduction
-
-This minimal reproduction doesn't trigger the bug because the generated code is too small.
-To reproduce the actual bug:
 
 ```bash
 # Clone wasm5
 git clone https://github.com/moonbitlang/wasm5
 cd wasm5
-
-# Run tests - this will SIGBUS
-moon test --target native
-
-# Verify it's TCC-specific by compiling with clang manually:
-# 1. Build to generate C files
 moon build --target native --debug
 
-# 2. Compile with clang
-clang -I$HOME/.moon/include -L$HOME/.moon/lib -g \
-  -DMOONBIT_NATIVE_NO_SYS_HEADER -fPIC -DMOONBIT_USE_SHARED_RUNTIME \
-  _build/native/debug/test/libruntime.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/internal/c_buffer/libc_buffer.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/os_error/libos_error.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/internal/fd_util/libfd_util.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/internal/time/libtime.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/internal/event_loop/libevent_loop.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/fs/libfs.dylib \
-  _build/native/debug/test/.mooncakes/moonbitlang/async/process/libprocess.dylib \
-  _build/native/debug/test/src/runtime/libruntime.dylib \
-  _build/native/debug/test/src/cruntime/libcruntime.dylib \
-  _build/native/debug/test/test/test.blackbox_test.c \
-  -o /tmp/test_clang
+# MoonBit runtime test (i32.wast, test 35) - WORKS with redirect
+~/.moon/bin/internal/tcc @./_build/native/debug/test/test/test.blackbox_test.rspfile "reference_test.mbt:35-36" > /tmp/out.txt
+echo $?  # 0
 
-# 3. Run with clang-compiled binary - WORKS
-/tmp/test_clang "reference_test.mbt:0-233"
+# CRuntime test (i32.wast, test 118) - SIGBUS with redirect
+~/.moon/bin/internal/tcc @./_build/native/debug/test/test/test.blackbox_test.rspfile "reference_test.mbt:118-119" > /tmp/out.txt
+echo $?  # 138 (SIGBUS)
 
-# 4. Compile with TCC
-grep -v "^-run" _build/native/debug/test/test/test.blackbox_test.rspfile > /tmp/rsp.txt
-~/.moon/bin/internal/tcc @/tmp/rsp.txt -o /tmp/test_tcc
-
-# 5. Run with TCC-compiled binary - SIGBUS
-/tmp/test_tcc "reference_test.mbt:0-233"
-# Exit code: 138 (128 + 10 = SIGBUS)
+# CRuntime test (i32.wast, test 118) - WORKS without redirect
+~/.moon/bin/internal/tcc @./_build/native/debug/test/test/test.blackbox_test.rspfile "reference_test.mbt:118-119"
+echo $?  # 0
 ```
+
+## Why `moon test` Fails
+
+`moon test` internally redirects stdout to capture test results, which triggers this issue for any test that uses CRuntime.
 
 ## Analysis
 
-- TCC compilation succeeds (no errors)
-- TCC-compiled executable crashes with SIGBUS when executed
-- clang-compiled executable works correctly
-- The issue appears to be in TCC's ARM64 code generation for large codebases (~17MB C file)
+- The SIGBUS occurs in TCC-compiled code, not during compilation
+- Same code compiled with clang works correctly
+- The issue is specific to CRuntime's C code patterns (src/cruntime/op.c)
+- The issue only manifests when stdout is not a TTY
+
+This points to a TCC ARM64 code generation bug related to:
+- Threaded code execution (function pointer dispatch)
+- Interaction with non-TTY file descriptors
 
 ## Workaround
 
-Use `moon build --target native` and compile the generated C files with clang/gcc manually.
+Compile the generated C files with clang/gcc manually instead of using `moon test --target native`.
+
+## Related
+
+- GitHub Issue: https://github.com/moonbitlang/moonbit-docs/issues/1114
